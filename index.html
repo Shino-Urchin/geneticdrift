@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>遺伝的浮動シミュレーター</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { background-color: #f1f5f9; }
+        .canvas-container { position: relative; margin: auto; height: 65vh; width: 100%; }
+    </style>
+</head>
+<body class="p-4 md:p-8">
+    <div class="max-w-6xl mx-auto bg-white p-6 rounded-2xl shadow-xl">
+        <div class="flex flex-col md:flex-row justify-between items-start md:items-center mb-6 gap-4">
+            <h1 class="text-2xl font-black text-gray-800">遺伝的浮動シミュレーター <span class="text-blue-600">(10回試行)</span></h1>
+            <div id="stats" class="flex gap-4 text-sm font-bold text-gray-600">
+                <span class="bg-green-100 text-green-700 px-3 py-1 rounded-full">固定 (p=1): <span id="fixedCount">0</span></span>
+                <span class="bg-red-100 text-red-700 px-3 py-1 rounded-full">消失 (p=0): <span id="lostCount">0</span></span>
+            </div>
+        </div>
+        
+        <div class="grid grid-cols-1 lg:grid-cols-4 gap-6 mb-8">
+            <div class="space-y-4 bg-gray-50 p-4 rounded-xl border border-gray-200">
+                <h2 class="font-bold text-gray-700 border-b pb-2 text-sm">基本設定</h2>
+                <div>
+                    <label class="block text-xs font-bold text-gray-500 uppercase">集団サイズ (N)</label>
+                    <input type="number" id="popSize" value="50" class="mt-1 block w-full border-gray-300 rounded-lg p-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-gray-500 uppercase">世代数</label>
+                    <input type="number" id="generations" value="100" class="mt-1 block w-full border-gray-300 rounded-lg p-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-gray-500 uppercase">初期頻度 (p)</label>
+                    <input type="number" id="initialP" value="0.5" step="0.1" min="0" max="1" class="mt-1 block w-full border-gray-300 rounded-lg p-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none">
+                </div>
+            </div>
+
+            <div class="space-y-4 bg-gray-50 p-4 rounded-xl border border-gray-200">
+                <div class="flex items-center justify-between border-b pb-2">
+                    <h2 class="font-bold text-gray-700 text-sm">ボトルネック</h2>
+                    <input type="checkbox" id="useBottleneck" class="w-4 h-4 text-blue-600">
+                </div>
+                <div id="bottleneckParams" class="opacity-40 pointer-events-none transition-all duration-300">
+                    <div>
+                        <label class="block text-xs font-bold text-gray-500 uppercase">縮小時サイズ (N_btl)</label>
+                        <input type="number" id="btlSize" value="5" class="mt-1 block w-full border-gray-300 rounded-lg p-2 text-sm">
+                    </div>
+                    <div class="grid grid-cols-2 gap-2 mt-2">
+                        <div><label class="block text-xs font-bold text-gray-500 uppercase">開始</label>
+                             <input type="number" id="btlStart" value="20" class="p-2 w-full text-sm border-gray-300 rounded-lg"></div>
+                        <div><label class="block text-xs font-bold text-gray-500 uppercase">終了</label>
+                             <input type="number" id="btlEnd" value="30" class="p-2 w-full text-sm border-gray-300 rounded-lg"></div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="lg:col-span-2 flex flex-col justify-end gap-3">
+                <div class="p-3 bg-blue-50 rounded-xl border border-blue-100 text-[11px] text-blue-800 leading-tight">
+                    <p><strong>グリッドのヒント:</strong> 横軸は5世代ごとに線を引いています。<br>実線（10, 20...）と点線（5, 15...）が交互に並びます。</p>
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                    <button id="runBtn" class="bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 rounded-xl shadow-lg active:scale-95 transition">10回試行を実行</button>
+                    <button id="clearBtn" class="bg-gray-100 hover:bg-gray-200 text-gray-600 font-bold py-3 rounded-xl transition">クリア</button>
+                </div>
+            </div>
+        </div>
+
+        <div class="canvas-container bg-gray-50 rounded-xl border border-gray-100 p-2">
+            <canvas id="driftChart"></canvas>
+        </div>
+    </div>
+
+    <script>
+        let driftChart = null;
+        const COLORS = ['#ef4444', '#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4', '#f97316', '#64748b', '#4d7c0f'];
+
+        document.getElementById('useBottleneck').addEventListener('change', (e) => {
+            const params = document.getElementById('bottleneckParams');
+            params.style.opacity = e.target.checked ? '1' : '0.4';
+            params.style.pointerEvents = e.target.checked ? 'auto' : 'none';
+        });
+
+        function getNextFrequency(currentP, N) {
+            const allelesNum = 2 * N;
+            if (currentP <= 0) return 0;
+            if (currentP >= 1) return 1;
+            let countA = 0;
+            for (let i = 0; i < allelesNum; i++) {
+                if (Math.random() < currentP) countA++;
+            }
+            return countA / allelesNum;
+        }
+
+        function runSimulation() {
+            const popSizeBase = parseInt(document.getElementById('popSize').value);
+            const gens = parseInt(document.getElementById('generations').value);
+            const initialP = parseFloat(document.getElementById('initialP').value);
+            const useBtl = document.getElementById('useBottleneck').checked;
+            const btlSize = parseInt(document.getElementById('btlSize').value);
+            const btlStart = parseInt(document.getElementById('btlStart').value);
+            const btlEnd = parseInt(document.getElementById('btlEnd').value);
+
+            const datasets = [];
+            let totalFixed = 0, totalLost = 0;
+
+            for (let t = 0; t < 10; t++) {
+                let currentP = initialP;
+                const trialData = [initialP];
+                for (let g = 1; g <= gens; g++) {
+                    let N = (useBtl && g >= btlStart && g <= btlEnd) ? btlSize : popSizeBase;
+                    currentP = getNextFrequency(currentP, N);
+                    trialData.push(currentP);
+                }
+                if (currentP >= 1) totalFixed++;
+                if (currentP <= 0) totalLost++;
+
+                datasets.push({
+                    label: `試行 ${t+1}`,
+                    data: trialData,
+                    borderColor: COLORS[t],
+                    borderWidth: 1.2,
+                    pointRadius: 0,
+                    tension: 0.1,
+                    fill: false
+                });
+            }
+
+            document.getElementById('fixedCount').innerText = totalFixed;
+            document.getElementById('lostCount').innerText = totalLost;
+            updateChart(Array.from({length: gens + 1}, (_, i) => i), datasets);
+        }
+
+        function updateChart(labels, datasets) {
+            const ctx = document.getElementById('driftChart').getContext('2d');
+            if (driftChart) driftChart.destroy();
+
+            driftChart = new Chart(ctx, {
+                type: 'line',
+                data: { labels, datasets },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    scales: {
+                        y: {
+                            beginAtZero: true, max: 1,
+                            title: { display: true, text: '遺伝子頻度 (p)' }
+                        },
+                        x: {
+                            title: { display: true, text: '世代' },
+                            ticks: {
+                                stepSize: 5, // 5世代ごとにラベルを表示
+                                callback: function(value, index) {
+                                    return value % 5 === 0 ? value : null;
+                                }
+                            },
+                            grid: {
+                                display: true,
+                                color: (context) => {
+                                    // 5の倍数以外のグリッドは隠す（または薄くする）
+                                    return context.tick.value % 5 === 0 ? 'rgba(0,0,0,0.1)' : 'transparent';
+                                },
+                                borderDash: (context) => {
+                                    // 10の倍数（0, 10, 20...）は実線 []
+                                    // 5の倍数かつ10の倍数でない（5, 15, 25...）は点線 [5, 5]
+                                    const val = context.tick.value;
+                                    return (val % 10 === 0) ? [] : [5, 5];
+                                },
+                                lineWidth: 1
+                            }
+                        }
+                    },
+                    plugins: {
+                        legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 10 } } }
+                    }
+                }
+            });
+        }
+
+        document.getElementById('runBtn').addEventListener('click', runSimulation);
+        document.getElementById('clearBtn').addEventListener('click', () => {
+            if (driftChart) {
+                driftChart.destroy();
+                driftChart = null;
+            }
+        });
+        window.onload = runSimulation;
+    </script>
+</body>
+</html>
